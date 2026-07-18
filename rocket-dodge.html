@@ -126,6 +126,7 @@
       <span>👻 GHOST &mdash; fly through rocks</span>
       <span>💥 SMASHER &mdash; break rocks by touch</span>
       <span>🔫 BLASTER &mdash; shoot rocks down</span>
+      <span>✨ VANISH &mdash; rocks disappear for 5s</span>
     </div>
     <button id="startBtn">LAUNCH</button>
   </div>
@@ -168,6 +169,7 @@
     ghost:  {name:'GHOST',   icon:'👻', color:'#B79CFF', duration:6},
     smash:  {name:'SMASHER', icon:'💥', color:'#FF8A3D', duration:6},
     blaster:{name:'BLASTER', icon:'🔫', color:'#4DE1FF', duration:6},
+    vanish: {name:'VANISH',  icon:'✨', color:'#7CFFB2', duration:5},
   };
   const ABILITY_KEYS = Object.keys(ABILITIES);
 
@@ -254,6 +256,10 @@
     const key = game.stored;
     game.stored = null;
     game.active = {key, timeLeft: ABILITIES[key].duration, shootTimer: 0};
+    if(key === 'vanish'){
+      for(const rk of game.rocks) burst(rk.x, rk.y, ABILITIES.vanish.color, 10);
+      game.rocks = [];
+    }
     addFloater(game.rocket.x, game.rocket.y - 50, ABILITIES[key].icon + ' ' + ABILITIES[key].name + '!', ABILITIES[key].color);
     burst(game.rocket.x, game.rocket.y, ABILITIES[key].color, 20);
   }
@@ -376,8 +382,9 @@
       if(game.active.timeLeft <= 0) game.active = null;
     }
 
-    // spawns
-    game.rockTimer -= dt;
+    // spawns (paused while VANISH is active)
+    const vanish = game.active && game.active.key === 'vanish';
+    if(!vanish) game.rockTimer -= dt;
     if(game.rockTimer <= 0){
       spawnRock();
       game.rockTimer = Math.max(0.28, 1.0 / game.speedMul);
