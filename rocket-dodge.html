@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rocket Dodge</title>
+<style>
+  :root{
+    --space:#070B1E;
+    --space-2:#0D1433;
+    --star:#EAF2FF;
+    --flame:#FF8A3D;
+    --gold:#FFD34D;
+    --cyan:#4DE1FF;
+    --danger:#FF5470;
+    --hud-font:"Consolas","Courier New",monospace;
+  }
+  html,body{height:100%;}
+  body{
+    margin:0;
+    background:radial-gradient(120% 90% at 50% 10%, var(--space-2) 0%, var(--space) 60%);
+    color:var(--star);
+    font-family:var(--hud-font);
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    min-height:100vh;
+    overflow:hidden;
+    -webkit-user-select:none;user-select:none;
+  }
+  #frame{
+    position:relative;
+    width:min(96vw, 62vh);
+    aspect-ratio:3/4;
+    max-height:96vh;
+  }
+  canvas{
+    position:absolute;inset:0;
+    width:100%;height:100%;
+    display:block;
+    border:2px solid #1E2A55;
+    border-radius:12px;
+    box-shadow:0 0 40px rgba(77,225,255,.12), 0 0 120px rgba(255,138,61,.08);
+    background:transparent;
+    touch-action:none;
+  }
+  .overlay{
+    position:absolute;inset:0;
+    display:flex;flex-direction:column;
+    align-items:center;justify-content:center;
+    gap:14px;
+    text-align:center;
+    background:rgba(7,11,30,.82);
+    border-radius:12px;
+    padding:24px;
+    z-index:2;
+  }
+  .overlay.hidden{display:none;}
+  h1{
+    margin:0;
+    font-size:clamp(28px,6vw,44px);
+    letter-spacing:.12em;
+    color:var(--flame);
+    text-shadow:0 0 18px rgba(255,138,61,.55);
+    text-wrap:balance;
+  }
+  h2{
+    margin:0;
+    font-size:clamp(22px,5vw,34px);
+    letter-spacing:.12em;
+    color:var(--danger);
+    text-shadow:0 0 18px rgba(255,84,112,.5);
+  }
+  .rules{
+    font-size:clamp(12px,2.4vw,14px);
+    line-height:1.75;
+    max-width:34ch;
+    color:#B8C6EE;
+  }
+  .rules b{color:var(--gold);}
+  .rules em{color:var(--cyan);font-style:normal;}
+  .abilities{
+    display:flex;gap:10px;justify-content:center;flex-wrap:wrap;
+    font-size:clamp(11px,2.2vw,13px);
+  }
+  .abilities span{
+    border:1px solid #2A3A73;
+    border-radius:8px;
+    padding:6px 10px;
+    background:#0D1433;
+  }
+  button{
+    font-family:inherit;
+    font-size:clamp(15px,3vw,18px);
+    letter-spacing:.18em;
+    padding:12px 34px;
+    border-radius:10px;
+    border:2px solid var(--flame);
+    background:linear-gradient(180deg,#FF8A3D,#E86A1F);
+    color:#1A0E05;
+    font-weight:bold;
+    cursor:pointer;
+    box-shadow:0 0 22px rgba(255,138,61,.45);
+  }
+  button:hover{filter:brightness(1.1);}
+  button:focus-visible{outline:3px solid var(--cyan);outline-offset:3px;}
+  .score-line{font-size:clamp(14px,3vw,18px);color:var(--gold);letter-spacing:.1em;}
+  @media (prefers-reduced-motion: reduce){
+    canvas{box-shadow:none;}
+  }
+</style>
+
+</head>
+<body>
+<div id="frame">
+  <canvas id="game"></canvas>
+
+  <div class="overlay" id="startScreen">
+    <h1>ROCKET DODGE</h1>
+    <p class="rules">
+      Steer with <em>&larr; &rarr;</em> or <em>A / D</em> (or drag on touch).<br>
+      Dodge the asteroids &mdash; you have <b>3 lives</b>.<br>
+      Grab a <b>? lucky block</b> to win a power, then press <em>SPACE</em> to fire it up!
+    </p>
+    <div class="abilities">
+      <span>👻 GHOST &mdash; fly through rocks</span>
+      <span>💥 SMASHER &mdash; break rocks by touch</span>
+      <span>🔫 BLASTER &mdash; shoot rocks down</span>
+    </div>
+    <button id="startBtn">LAUNCH</button>
+  </div>
+
+  <div class="overlay hidden" id="gameOverScreen">
+    <h2>ROCKET DOWN!</h2>
+    <p class="score-line" id="finalScore">SCORE 0</p>
+    <p class="score-line" id="bestScore" style="color:var(--cyan)">BEST 0</p>
+    <button id="retryBtn">FLY AGAIN</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const startScreen = document.getElementById('startScreen');
+  const gameOverScreen = document.getElementById('gameOverScreen');
+  const finalScoreEl = document.getElementById('finalScore');
+  const bestScoreEl = document.getElementById('bestScore');
+
+  // Logical resolution; canvas is scaled by CSS.
+  const W = 480, H = 640;
+
+  function fitCanvas(){
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+
+  const COLORS = {
+    star:'#EAF2FF', flame:'#FF8A3D', gold:'#FFD34D',
+    cyan:'#4DE1FF', danger:'#FF5470', rock:'#9B8B7A', rockDark:'#6E6155'
+  };
+
+  const ABILITIES = {
+    ghost:  {name:'GHOST',   icon:'👻', color:'#B79CFF', duration:6},
+    smash:  {name:'SMASHER', icon:'💥', color:'#FF8A3D', duration:6},
+    blaster:{name:'BLASTER', icon:'🔫', color:'#4DE1FF', duration:6},
+  };
+  const ABILITY_KEYS = Object.keys(ABILITIES);
+
+  // --- persistent stars background ---
+  const stars = [];
+  for(let i=0;i<70;i++){
+    stars.push({x:Math.random()*W, y:Math.random()*H, r:Math.random()*1.6+0.4, s:Math.random()*30+15});
+  }
+
+  let state = 'menu'; // menu | play | over
+  let best = 0;
+
+  const game = {};
+  function resetGame(){
+    game.rocket = {x:W/2, y:H-80, w:34, h:52, vx:0, inv:0};
+    game.lives = 3;
+    game.score = 0;
+    game.time = 0;
+    game.speedMul = 1;
+    game.rocks = [];
+    game.blocks = [];
+    game.bullets = [];
+    game.particles = [];
+    game.floaters = [];
+    game.stored = null;      // ability waiting for SPACE
+    game.active = null;      // {key, timeLeft}
+    game.rockTimer = 0;
+    game.blockTimer = 8;     // first lucky block after ~8s
+    game.shake = 0;
+  }
+
+  // --- input ---
+  const keys = {};
+  let touchX = null;
+  window.addEventListener('keydown', e => {
+    if(e.code === 'Space'){
+      e.preventDefault();
+      if(state === 'play') activateAbility();
+      return;
+    }
+    keys[e.code] = true;
+  });
+  window.addEventListener('keyup', e => keys[e.code] = false);
+
+  function canvasX(e){
+    const r = canvas.getBoundingClientRect();
+    return (e.clientX - r.left) / r.width * W;
+  }
+  canvas.addEventListener('pointerdown', e => {
+    if(state !== 'play') return;
+    touchX = canvasX(e);
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if(touchX !== null) touchX = canvasX(e);
+  });
+  canvas.addEventListener('pointerup', () => { touchX = null; });
+  // double-tap anywhere = activate ability on touch
+  let lastTap = 0;
+  canvas.addEventListener('pointerdown', () => {
+    const now = performance.now();
+    if(now - lastTap < 300 && state === 'play') activateAbility();
+    lastTap = now;
+  });
+
+  document.getElementById('startBtn').addEventListener('click', startGame);
+  document.getElementById('retryBtn').addEventListener('click', startGame);
+
+  function startGame(){
+    resetGame();
+    state = 'play';
+    startScreen.classList.add('hidden');
+    gameOverScreen.classList.add('hidden');
+    canvas.focus();
+  }
+
+  function activateAbility(){
+    if(!game.stored || game.active) return;
+    const key = game.stored;
+    game.stored = null;
+    game.active = {key, timeLeft: ABILITIES[key].duration, shootTimer: 0};
+    addFloater(game.rocket.x, game.rocket.y - 50, ABILITIES[key].icon + ' ' + ABILITIES[key].name + '!', ABILITIES[key].color);
+    burst(game.rocket.x, game.rocket.y, ABILITIES[key].color, 20);
+  }
+
+  // --- spawning ---
+  function spawnRock(){
+    const r = 14 + Math.random()*20;
+    const points = [];
+    const n = 8 + (Math.random()*3|0);
+    for(let i=0;i<n;i++){
+      const a = i/n*Math.PI*2;
+      const rad = r * (0.75 + Math.random()*0.4);
+      points.push([Math.cos(a)*rad, Math.sin(a)*rad]);
+    }
+    game.rocks.push({
+      x: r + Math.random()*(W - 2*r),
+      y: -r - 10,
+      r, points,
+      vy: (70 + Math.random()*90) * game.speedMul,
+      vx: (Math.random()-.5)*40,
+      rot: Math.random()*Math.PI*2,
+      vrot: (Math.random()-.5)*2
+    });
+  }
+  function spawnBlock(){
+    game.blocks.push({
+      x: 30 + Math.random()*(W-60),
+      y: -30,
+      s: 30,
+      vy: 90 * game.speedMul,
+      wob: Math.random()*Math.PI*2
+    });
+  }
+
+  // --- effects ---
+  function burst(x, y, color, n){
+    for(let i=0;i<n;i++){
+      const a = Math.random()*Math.PI*2, sp = 40+Math.random()*160;
+      game.particles.push({x, y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, life:.6+Math.random()*.4, max:1, color});
+    }
+  }
+  function addFloater(x, y, text, color){
+    game.floaters.push({x, y, text, color, life:1.4});
+  }
+
+  function breakRock(rock, i){
+    game.rocks.splice(i, 1);
+    game.score += 25;
+    burst(rock.x, rock.y, COLORS.rock, 14);
+    burst(rock.x, rock.y, COLORS.flame, 6);
+    addFloater(rock.x, rock.y, '+25', COLORS.gold);
+  }
+
+  function hitRocket(){
+    if(game.rocket.inv > 0) return;
+    game.lives--;
+    game.rocket.inv = 2;   // 2s of mercy invincibility
+    game.shake = 0.5;
+    burst(game.rocket.x, game.rocket.y, COLORS.danger, 24);
+    if(game.lives <= 0){
+      state = 'over';
+      best = Math.max(best, Math.floor(game.score));
+      finalScoreEl.textContent = 'SCORE ' + Math.floor(game.score);
+      bestScoreEl.textContent = 'BEST ' + best;
+      gameOverScreen.classList.remove('hidden');
+    }
+  }
+
+  // --- update ---
+  function update(dt){
+    game.time += dt;
+    game.score += dt * 10;
+    game.speedMul = 1 + game.time / 45; // ramps difficulty
+
+    const r = game.rocket;
+    // movement
+    const accel = 1400, maxV = 380;
+    let dir = 0;
+    if(keys['ArrowLeft'] || keys['KeyA']) dir -= 1;
+    if(keys['ArrowRight'] || keys['KeyD']) dir += 1;
+    if(touchX !== null){
+      const d = touchX - r.x;
+      dir = Math.abs(d) > 6 ? Math.sign(d) : 0;
+    }
+    if(dir !== 0){
+      r.vx += dir * accel * dt;
+    } else {
+      r.vx *= Math.pow(0.0001, dt); // strong friction
+    }
+    r.vx = Math.max(-maxV, Math.min(maxV, r.vx));
+    r.x += r.vx * dt;
+    r.x = Math.max(r.w/2, Math.min(W - r.w/2, r.x));
+    if(r.inv > 0) r.inv -= dt;
+
+    // ability timers
+    if(game.active){
+      game.active.timeLeft -= dt;
+      if(game.active.key === 'blaster'){
+        game.active.shootTimer -= dt;
+        if(game.active.shootTimer <= 0){
+          game.active.shootTimer = 0.22;
+          game.bullets.push({x:r.x, y:r.y - r.h/2, vy:-560});
+          burst(r.x, r.y - r.h/2, COLORS.cyan, 2);
+        }
+      }
+      if(game.active.timeLeft <= 0) game.active = null;
+    }
+
+    // spawns
+    game.rockTimer -= dt;
+    if(game.rockTimer <= 0){
+      spawnRock();
+      game.rockTimer = Math.max(0.28, 1.0 / game.speedMul);
+    }
+    game.blockTimer -= dt;
+    if(game.blockTimer <= 0){
+      spawnBlock();
+      game.blockTimer = 10 + Math.random()*8;
+    }
+
+    // stars scroll
+    for(const s of stars){
+      s.y += s.s * dt * game.speedMul;
+      if(s.y > H){ s.y = -2; s.x = Math.random()*W; }
+    }
+
+    // bullets
+    for(let i=game.bullets.length-1;i>=0;i--){
+      const b = game.bullets[i];
+      b.y += b.vy * dt;
+      if(b.y < -20){ game.bullets.splice(i,1); continue; }
+      for(let j=game.rocks.length-1;j>=0;j--){
+        const rk = game.rocks[j];
+        const dx = b.x-rk.x, dy = b.y-rk.y;
+        if(dx*dx+dy*dy < rk.r*rk.r){
+          breakRock(rk, j);
+          game.bullets.splice(i,1);
+          break;
+        }
+      }
+    }
+
+    // rocks
+    const ghost = game.active && game.active.key === 'ghost';
+    const smash = game.active && game.active.key === 'smash';
+    for(let i=game.rocks.length-1;i>=0;i--){
+      const rk = game.rocks[i];
+      rk.y += rk.vy * dt;
+      rk.x += rk.vx * dt;
+      rk.rot += rk.vrot * dt;
+      if(rk.x < rk.r || rk.x > W - rk.r) rk.vx *= -1;
+      if(rk.y > H + rk.r + 20){ game.rocks.splice(i,1); game.score += 5; continue; }
+      // collision with rocket (circle vs box, forgiving)
+      const dx = Math.abs(rk.x - r.x), dy = Math.abs(rk.y - r.y);
+      if(dx < rk.r + r.w/2 - 8 && dy < rk.r + r.h/2 - 10){
+        if(ghost) continue;
+        if(smash){ breakRock(rk, i); continue; }
+        game.rocks.splice(i,1);
+        hitRocket();
+      }
+    }
+
+    // lucky blocks
+    for(let i=game.blocks.length-1;i>=0;i--){
+      const b = game.blocks[i];
+      b.y += b.vy * dt;
+      b.wob += dt*4;
+      if(b.y > H + 40){ game.blocks.splice(i,1); continue; }
+      const dx = Math.abs(b.x - r.x), dy = Math.abs(b.y - r.y);
+      if(dx < b.s/2 + r.w/2 && dy < b.s/2 + r.h/2){
+        game.blocks.splice(i,1);
+        const key = ABILITY_KEYS[Math.random()*ABILITY_KEYS.length|0];
+        game.stored = key;
+        game.score += 50;
+        burst(b.x, b.y, COLORS.gold, 22);
+        addFloater(b.x, b.y-20, ABILITIES[key].icon + ' ' + ABILITIES[key].name + ' — press SPACE!', COLORS.gold);
+      }
+    }
+
+    // particles & floaters
+    for(let i=game.particles.length-1;i>=0;i--){
+      const p = game.particles[i];
+      p.life -= dt;
+      if(p.life <= 0){ game.particles.splice(i,1); continue; }
+      p.x += p.vx*dt; p.y += p.vy*dt;
+      p.vx *= 0.98; p.vy *= 0.98;
+    }
+    for(let i=game.floaters.length-1;i>=0;i--){
+      const f = game.floaters[i];
+      f.life -= dt; f.y -= 26*dt;
+      if(f.life <= 0) game.floaters.splice(i,1);
+    }
+    if(game.shake > 0) game.shake -= dt;
+  }
+
+  // --- drawing ---
+  function drawRocket(r){
+    const ghost = game.active && game.active.key === 'ghost';
+    const smash = game.active && game.active.key === 'smash';
+    ctx.save();
+    ctx.translate(r.x, r.y);
+    if(r.inv > 0 && Math.floor(r.inv*10)%2===0) ctx.globalAlpha = 0.35;
+    if(ghost) ctx.globalAlpha = 0.5;
+
+    // flame
+    const flick = Math.random()*8;
+    const grad = ctx.createLinearGradient(0, r.h/2, 0, r.h/2 + 26 + flick);
+    grad.addColorStop(0, COLORS.flame);
+    grad.addColorStop(1, 'rgba(255,138,61,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-7, r.h/2 - 6);
+    ctx.lineTo(0, r.h/2 + 24 + flick);
+    ctx.lineTo(7, r.h/2 - 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // body
+    ctx.fillStyle = ghost ? '#B79CFF' : '#E8EDF7';
+    ctx.beginPath();
+    ctx.moveTo(0, -r.h/2);
+    ctx.quadraticCurveTo(r.w/2, -r.h/6, r.w/2 - 4, r.h/2 - 8);
+    ctx.lineTo(-r.w/2 + 4, r.h/2 - 8);
+    ctx.quadraticCurveTo(-r.w/2, -r.h/6, 0, -r.h/2);
+    ctx.closePath();
+    ctx.fill();
+
+    // nose cone
+    ctx.fillStyle = smash ? COLORS.flame : COLORS.danger;
+    ctx.beginPath();
+    ctx.moveTo(0, -r.h/2);
+    ctx.quadraticCurveTo(r.w/2, -r.h/6, r.w/2 - 6, -r.h/6);
+    ctx.lineTo(-r.w/2 + 6, -r.h/6);
+    ctx.quadraticCurveTo(-r.w/2, -r.h/6, 0, -r.h/2);
+    ctx.closePath();
+    ctx.fill();
+
+    // window
+    ctx.fillStyle = COLORS.cyan;
+    ctx.beginPath();
+    ctx.arc(0, -2, 6, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle = '#2A3A73';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // fins
+    ctx.fillStyle = smash ? COLORS.flame : COLORS.danger;
+    ctx.beginPath();
+    ctx.moveTo(-r.w/2 + 5, r.h/2 - 20);
+    ctx.lineTo(-r.w/2 - 8, r.h/2 - 2);
+    ctx.lineTo(-r.w/2 + 6, r.h/2 - 6);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(r.w/2 - 5, r.h/2 - 20);
+    ctx.lineTo(r.w/2 + 8, r.h/2 - 2);
+    ctx.lineTo(r.w/2 - 6, r.h/2 - 6);
+    ctx.closePath(); ctx.fill();
+
+    // smasher aura
+    if(smash){
+      ctx.globalAlpha = 0.5 + Math.sin(game.time*10)*0.2;
+      ctx.strokeStyle = COLORS.flame;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, r.h/2 + 6, 0, Math.PI*2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawRock(rk){
+    ctx.save();
+    ctx.translate(rk.x, rk.y);
+    ctx.rotate(rk.rot);
+    ctx.fillStyle = COLORS.rock;
+    ctx.strokeStyle = COLORS.rockDark;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    rk.points.forEach(([px,py],i)=> i ? ctx.lineTo(px,py) : ctx.moveTo(px,py));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // crater
+    ctx.fillStyle = COLORS.rockDark;
+    ctx.beginPath();
+    ctx.arc(rk.r*0.25, -rk.r*0.15, rk.r*0.22, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBlock(b){
+    ctx.save();
+    ctx.translate(b.x, b.y + Math.sin(b.wob)*3);
+    ctx.rotate(Math.sin(b.wob*0.7)*0.15);
+    const s = b.s;
+    ctx.shadowColor = COLORS.gold;
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = COLORS.gold;
+    ctx.fillRect(-s/2, -s/2, s, s);
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#B8860B';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-s/2, -s/2, s, s);
+    ctx.fillStyle = '#5B4200';
+    ctx.font = 'bold 20px ' + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', 0, 2);
+    ctx.restore();
+  }
+
+  function drawHUD(){
+    ctx.textBaseline = 'middle';
+    // lives
+    for(let i=0;i<3;i++){
+      const x = 20 + i*26, y = 24;
+      ctx.globalAlpha = i < game.lives ? 1 : 0.18;
+      ctx.fillStyle = COLORS.danger;
+      ctx.beginPath();
+      ctx.moveTo(x, y+7);
+      ctx.bezierCurveTo(x-11, y-3, x-6, y-11, x, y-4);
+      ctx.bezierCurveTo(x+6, y-11, x+11, y-3, x, y+7);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // score
+    ctx.fillStyle = COLORS.gold;
+    ctx.font = 'bold 18px ' + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = 'right';
+    ctx.fillText(String(Math.floor(game.score)).padStart(6,'0'), W-18, 24);
+
+    // ability chip
+    ctx.textAlign = 'center';
+    if(game.active){
+      const a = ABILITIES[game.active.key];
+      const frac = game.active.timeLeft / a.duration;
+      ctx.fillStyle = 'rgba(13,20,51,.85)';
+      roundRect(W/2-90, 10, 180, 30, 8); ctx.fill();
+      ctx.strokeStyle = a.color; ctx.lineWidth = 2;
+      roundRect(W/2-90, 10, 180, 30, 8); ctx.stroke();
+      ctx.fillStyle = a.color;
+      ctx.globalAlpha = .3;
+      roundRect(W/2-90, 10, 180*frac, 30, 8); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.font = 'bold 14px ' + getComputedStyle(document.body).fontFamily;
+      ctx.fillText(a.icon + ' ' + a.name, W/2, 26);
+    } else if(game.stored){
+      const a = ABILITIES[game.stored];
+      const pulse = 0.75 + Math.sin(game.time*6)*0.25;
+      ctx.fillStyle = 'rgba(13,20,51,.85)';
+      roundRect(W/2-110, 10, 220, 30, 8); ctx.fill();
+      ctx.globalAlpha = pulse;
+      ctx.strokeStyle = COLORS.gold; ctx.lineWidth = 2;
+      roundRect(W/2-110, 10, 220, 30, 8); ctx.stroke();
+      ctx.fillStyle = COLORS.gold;
+      ctx.font = 'bold 13px ' + getComputedStyle(document.body).fontFamily;
+      ctx.fillText(a.icon + ' ' + a.name + ' · SPACE to use', W/2, 26);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    ctx.save();
+    if(game.shake > 0 && state === 'play'){
+      ctx.translate((Math.random()-.5)*8*game.shake, (Math.random()-.5)*8*game.shake);
+    }
+
+    // stars
+    ctx.fillStyle = COLORS.star;
+    for(const s of stars){
+      ctx.globalAlpha = 0.25 + s.r/2;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    if(state !== 'menu' && game.rocket){
+      for(const b of game.blocks) drawBlock(b);
+      for(const rk of game.rocks) drawRock(rk);
+      // bullets
+      ctx.fillStyle = COLORS.cyan;
+      for(const b of game.bullets){
+        ctx.beginPath();
+        ctx.ellipse(b.x, b.y, 3, 9, 0, 0, Math.PI*2);
+        ctx.fill();
+      }
+      drawRocket(game.rocket);
+      // particles
+      for(const p of game.particles){
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x-2, p.y-2, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+      // floaters
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for(const f of game.floaters){
+        ctx.globalAlpha = Math.min(1, f.life);
+        ctx.fillStyle = f.color;
+        ctx.font = 'bold 15px ' + getComputedStyle(document.body).fontFamily;
+        ctx.fillText(f.text, Math.min(W-80, Math.max(80, f.x)), f.y);
+      }
+      ctx.globalAlpha = 1;
+      drawHUD();
+    }
+    ctx.restore();
+  }
+
+  // --- loop ---
+  let last = performance.now();
+  function loop(now){
+    const dt = Math.min((now - last)/1000, 0.05);
+    last = now;
+    if(state === 'play') update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  resetGame();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

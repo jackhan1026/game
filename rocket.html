@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rocket Dodge</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: #0f1220;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: "Segoe UI", sans-serif;
+    color: #e8eaf6;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  h1 { font-size: 22px; margin-bottom: 10px; letter-spacing: 4px; }
+  #wrap { position: relative; }
+  canvas {
+    display: block;
+    background: linear-gradient(180deg, #0b0e1d 0%, #141a33 100%);
+    border: 2px solid #2c3352;
+    border-radius: 8px;
+    box-shadow: 0 8px 40px rgba(0,0,0,.5);
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    background: rgba(10, 12, 22, .78);
+    border-radius: 8px;
+    backdrop-filter: blur(2px);
+    text-align: center;
+  }
+  #overlay.hidden { display: none; }
+  #overlay .title { font-size: 40px; font-weight: 700; }
+  #overlay .sub { font-size: 15px; color: #aab2d5; line-height: 1.7; max-width: 420px; }
+  #overlay button {
+    font-size: 18px;
+    padding: 10px 34px;
+    border: none;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #ff8c4f, #ff4f6d);
+    color: #fff;
+    cursor: pointer;
+    transition: transform .1s, box-shadow .1s;
+  }
+  #overlay button:hover { transform: scale(1.05); box-shadow: 0 4px 20px rgba(255,110,110,.5); }
+  #hud {
+    width: 640px;
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    font-size: 15px;
+    color: #aab2d5;
+  }
+  #hud b { color: #fff; }
+  #tip { margin-top: 10px; font-size: 13px; color: #6b7399; }
+</style>
+</head>
+<body>
+<h1>🚀 ROCKET DODGE</h1>
+<div id="hud">
+  <div>Score: <b id="score">0</b></div>
+  <div>Lives: <b id="lives">❤❤❤</b></div>
+  <div>Power: <b id="power">—</b></div>
+</div>
+<div id="wrap">
+  <canvas id="game" width="640" height="600"></canvas>
+  <div id="overlay">
+    <div class="title" id="ovTitle">🚀 Rocket Dodge</div>
+    <div class="sub" id="ovSub">
+      Dodge the asteroids! You have 3 lives — hit a rock, lose a life.<br>
+      Grab a ✨ LUCKY BLOCK ✨ for a special power:<br>
+      👻 <b>Ghost</b> — fly right through rocks!<br>
+      💥 <b>Breaker</b> — press <b>SPACE</b> to blast rocks apart!
+    </div>
+    <button id="startBtn">Launch!</button>
+  </div>
+</div>
+<div id="tip">Arrow keys / WASD to fly ｜ SPACE to blast (Breaker power only)</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const overlay = document.getElementById('overlay');
+const ovTitle = document.getElementById('ovTitle');
+const ovSub = document.getElementById('ovSub');
+const startBtn = document.getElementById('startBtn');
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const powerEl = document.getElementById('power');
+
+// ---- Config ----
+const ROCKET = { w: 34, h: 52, speed: 380 };
+const POWER_DURATION = 8;      // seconds a lucky-block power lasts
+const INVINCIBLE_TIME = 2;     // seconds of grace after being hit
+const LUCKY_SIZE = 30;
+
+// ---- State ----
+let rocket, asteroids, luckies, lasers, particles, stars;
+let score, lives, elapsed, running;
+let power = null;              // null | 'ghost' | 'breaker'
+let powerTime = 0;
+let invincible = 0;
+let shake = 0;
+let spawnTimer = 0, luckyTimer = 0;
+let keys = {};
+
+function makeStars() {
+  stars = [];
+  for (let i = 0; i < 80; i++) {
+    stars.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.5 + .4, s: 20 + Math.random() * 60 });
+  }
+}
+
+function resetGame() {
+  rocket = { x: W / 2, y: H - 90 };
+  asteroids = [];
+  luckies = [];
+  lasers = [];
+  particles = [];
+  score = 0;
+  lives = 3;
+  elapsed = 0;
+  power = null;
+  powerTime = 0;
+  invincible = 0;
+  shake = 0;
+  spawnTimer = 0;
+  luckyTimer = 6;   // first lucky block after ~6s
+  updateHud();
+}
+
+function updateHud() {
+  scoreEl.textContent = Math.floor(score);
+  livesEl.textContent = '❤'.repeat(lives) || '—';
+  if (power === 'ghost') powerEl.textContent = '👻 Ghost ' + Math.ceil(powerTime) + 's';
+  else if (power === 'breaker') powerEl.textContent = '💥 Breaker ' + Math.ceil(powerTime) + 's';
+  else powerEl.textContent = '—';
+}
+
+// ---- Input ----
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (running && power === 'breaker') fireLaser();
+  }
+});
+document.addEventListener('keyup', e => keys[e.code] = false);
+
+// Touch: drag to move, tap to blast
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!running) return;
+  const rect = canvas.getBoundingClientRect();
+  rocket.x = (e.touches[0].clientX - rect.left) * (W / rect.width);
+  rocket.y = (e.touches[0].clientY - rect.top) * (H / rect.height);
+}, { passive: false });
+canvas.addEventListener('touchstart', e => {
+  if (running && power === 'breaker') { e.preventDefault(); fireLaser(); }
+}, { passive: false });
+
+startBtn.addEventListener('click', () => {
+  overlay.classList.add('hidden');
+  resetGame();
+  running = true;
+});
+
+// ---- Spawning ----
+function spawnAsteroid() {
+  const r = 16 + Math.random() * 22;
+  asteroids.push({
+    x: r + Math.random() * (W - 2 * r),
+    y: -r - 10,
+    r,
+    vy: 120 + Math.random() * 100 + elapsed * 2.5,   // gets faster over time
+    vx: (Math.random() - .5) * 60,
+    rot: Math.random() * Math.PI * 2,
+    vrot: (Math.random() - .5) * 2,
+    verts: makeRockShape(r),
+  });
+}
+
+function makeRockShape(r) {
+  const n = 8 + Math.floor(Math.random() * 4);
+  const verts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const d = r * (.75 + Math.random() * .3);
+    verts.push({ x: Math.cos(a) * d, y: Math.sin(a) * d });
+  }
+  return verts;
+}
+
+function spawnLucky() {
+  luckies.push({
+    x: LUCKY_SIZE + Math.random() * (W - 2 * LUCKY_SIZE),
+    y: -LUCKY_SIZE,
+    vy: 130,
+    wob: Math.random() * Math.PI * 2,
+  });
+}
+
+function fireLaser() {
+  lasers.push({ x: rocket.x, y: rocket.y - ROCKET.h / 2, vy: -640 });
+}
+
+function boom(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 60 + Math.random() * 200;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp,
+      life: .4 + Math.random() * .5,
+      maxLife: .9,
+      color,
+      r: 1.5 + Math.random() * 3,
+    });
+  }
+}
+
+// ---- Update ----
+function update(dt) {
+  elapsed += dt;
+  score += dt * 10;   // survival points
+
+  // Rocket movement
+  if (keys['ArrowLeft'] || keys['KeyA'])  rocket.x -= ROCKET.speed * dt;
+  if (keys['ArrowRight'] || keys['KeyD']) rocket.x += ROCKET.speed * dt;
+  if (keys['ArrowUp'] || keys['KeyW'])    rocket.y -= ROCKET.speed * dt;
+  if (keys['ArrowDown'] || keys['KeyS'])  rocket.y += ROCKET.speed * dt;
+  rocket.x = Math.min(Math.max(rocket.x, ROCKET.w / 2), W - ROCKET.w / 2);
+  rocket.y = Math.min(Math.max(rocket.y, ROCKET.h / 2), H - ROCKET.h / 2);
+
+  // Timers
+  if (invincible > 0) invincible -= dt;
+  if (power) {
+    powerTime -= dt;
+    if (powerTime <= 0) { power = null; powerTime = 0; }
+  }
+
+  // Spawn asteroids faster as time goes on
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnAsteroid();
+    spawnTimer = Math.max(.28, 1.1 - elapsed * .012);
+  }
+  // Lucky block every ~9-14 seconds
+  luckyTimer -= dt;
+  if (luckyTimer <= 0) {
+    spawnLucky();
+    luckyTimer = 9 + Math.random() * 5;
+  }
+
+  // Stars scroll
+  for (const s of stars) {
+    s.y += s.s * dt;
+    if (s.y > H) { s.y = -2; s.x = Math.random() * W; }
+  }
+
+  // Lasers
+  for (const l of lasers) l.y += l.vy * dt;
+  lasers = lasers.filter(l => l.y > -20);
+
+  // Asteroids
+  for (const a of asteroids) {
+    a.y += a.vy * dt;
+    a.x += a.vx * dt;
+    a.rot += a.vrot * dt;
+    if (a.x < a.r || a.x > W - a.r) a.vx *= -1;
+  }
+  asteroids = asteroids.filter(a => a.y < H + a.r + 20);
+
+  // Laser vs asteroid
+  for (const l of lasers) {
+    for (const a of asteroids) {
+      if (a.dead) continue;
+      const dx = l.x - a.x, dy = l.y - a.y;
+      if (dx * dx + dy * dy < a.r * a.r) {
+        a.dead = true;
+        l.dead = true;
+        score += 25;
+        boom(a.x, a.y, '#ffb35c', 18);
+        break;
+      }
+    }
+  }
+  asteroids = asteroids.filter(a => !a.dead);
+  lasers = lasers.filter(l => !l.dead);
+
+  // Rocket vs asteroid (skip while ghost or invincible)
+  if (power !== 'ghost' && invincible <= 0) {
+    const rx = rocket.x, ry = rocket.y;
+    const hitR = Math.min(ROCKET.w, ROCKET.h) * .38;
+    for (const a of asteroids) {
+      const dx = rx - a.x, dy = ry - a.y;
+      const rr = a.r * .85 + hitR;
+      if (dx * dx + dy * dy < rr * rr) {
+        a.dead = true;
+        lives--;
+        invincible = INVINCIBLE_TIME;
+        shake = .4;
+        boom(rx, ry, '#ff6b6b', 24);
+        boom(a.x, a.y, '#c9a27e', 14);
+        if (lives <= 0) { endGame(); return; }
+        break;
+      }
+    }
+    asteroids = asteroids.filter(a => !a.dead);
+  }
+
+  // Rocket vs lucky block
+  for (const lk of luckies) {
+    lk.y += lk.vy * dt;
+    lk.wob += dt * 4;
+    const dx = rocket.x - lk.x, dy = rocket.y - lk.y;
+    if (dx * dx + dy * dy < (LUCKY_SIZE * .8 + 18) ** 2) {
+      lk.dead = true;
+      power = Math.random() < .5 ? 'ghost' : 'breaker';
+      powerTime = POWER_DURATION;
+      boom(lk.x, lk.y, '#ffe259', 26);
+    }
+  }
+  luckies = luckies.filter(lk => !lk.dead && lk.y < H + LUCKY_SIZE);
+
+  // Particles
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  if (shake > 0) shake -= dt;
+  updateHud();
+}
+
+function endGame() {
+  running = false;
+  ovTitle.textContent = '💀 Game Over';
+  ovSub.innerHTML = 'Your rocket is space dust!<br>Final score: <b>' + Math.floor(score) + '</b>';
+  startBtn.textContent = 'Fly Again';
+  overlay.classList.remove('hidden');
+  updateHud();
+}
+
+// ---- Draw ----
+function draw() {
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - .5) * 10 * shake, (Math.random() - .5) * 10 * shake);
+  ctx.clearRect(-10, -10, W + 20, H + 20);
+
+  // Stars
+  ctx.fillStyle = '#9aa6d8';
+  for (const s of stars) {
+    ctx.globalAlpha = .3 + s.r * .4;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Lucky blocks
+  for (const lk of luckies) {
+    ctx.save();
+    ctx.translate(lk.x, lk.y);
+    ctx.rotate(Math.sin(lk.wob) * .25);
+    ctx.shadowColor = '#ffe259';
+    ctx.shadowBlur = 18;
+    const g = ctx.createLinearGradient(0, -LUCKY_SIZE / 2, 0, LUCKY_SIZE / 2);
+    g.addColorStop(0, '#ffe259');
+    g.addColorStop(1, '#ffa751');
+    ctx.fillStyle = g;
+    roundRect(-LUCKY_SIZE / 2, -LUCKY_SIZE / 2, LUCKY_SIZE, LUCKY_SIZE, 6);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#7a4d00';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', 0, 1);
+    ctx.restore();
+  }
+
+  // Asteroids
+  for (const a of asteroids) {
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.rotate(a.rot);
+    const g = ctx.createRadialGradient(-a.r * .3, -a.r * .3, a.r * .2, 0, 0, a.r);
+    g.addColorStop(0, '#a58a6f');
+    g.addColorStop(1, '#5c4a3a');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(a.verts[0].x, a.verts[0].y);
+    for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.35)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Lasers
+  ctx.strokeStyle = '#6cf7ff';
+  ctx.lineWidth = 4;
+  ctx.shadowColor = '#6cf7ff';
+  ctx.shadowBlur = 10;
+  for (const l of lasers) {
+    ctx.beginPath();
+    ctx.moveTo(l.x, l.y);
+    ctx.lineTo(l.x, l.y + 18);
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(p.life / p.maxLife, 0);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  drawRocket();
+
+  // Power banner
+  if (power) {
+    ctx.fillStyle = power === 'ghost' ? 'rgba(160,120,255,.9)' : 'rgba(255,140,80,.9)';
+    ctx.font = 'bold 17px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const label = power === 'ghost'
+      ? '👻 GHOST MODE — fly through rocks! (' + Math.ceil(powerTime) + 's)'
+      : '💥 BREAKER MODE — press SPACE to blast! (' + Math.ceil(powerTime) + 's)';
+    ctx.fillText(label, W / 2, 34);
+  }
+
+  ctx.restore();
+}
+
+function drawRocket() {
+  const { x, y } = rocket;
+  const w = ROCKET.w, h = ROCKET.h;
+  const blink = invincible > 0 && Math.floor(invincible * 10) % 2 === 0;
+
+  ctx.save();
+  ctx.translate(x, y);
+  if (power === 'ghost') {
+    ctx.globalAlpha = .5;
+    ctx.shadowColor = '#a078ff';
+    ctx.shadowBlur = 22;
+  } else if (blink) {
+    ctx.globalAlpha = .3;
+  }
+
+  // Flame
+  if (running) {
+    const f = 10 + Math.random() * 12;
+    const fg = ctx.createLinearGradient(0, h / 2, 0, h / 2 + f);
+    fg.addColorStop(0, '#ffd75c');
+    fg.addColorStop(1, 'rgba(255,90,40,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(-7, h / 2 - 4);
+    ctx.lineTo(0, h / 2 + f);
+    ctx.lineTo(7, h / 2 - 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Body
+  const bg = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
+  bg.addColorStop(0, '#d8dff5');
+  bg.addColorStop(.5, '#ffffff');
+  bg.addColorStop(1, '#aab4d8');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.moveTo(0, -h / 2);
+  ctx.quadraticCurveTo(w / 2, -h / 6, w / 2 - 6, h / 2 - 8);
+  ctx.lineTo(-(w / 2 - 6), h / 2 - 8);
+  ctx.quadraticCurveTo(-w / 2, -h / 6, 0, -h / 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Nose cone
+  ctx.fillStyle = '#ff5f6d';
+  ctx.beginPath();
+  ctx.moveTo(0, -h / 2);
+  ctx.quadraticCurveTo(w / 2.6, -h / 4, w / 3.4, -h / 6);
+  ctx.lineTo(-w / 3.4, -h / 6);
+  ctx.quadraticCurveTo(-w / 2.6, -h / 4, 0, -h / 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Window
+  ctx.fillStyle = '#4facfe';
+  ctx.beginPath();
+  ctx.arc(0, -2, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#2c3352';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Fins
+  ctx.fillStyle = '#ff5f6d';
+  ctx.beginPath();
+  ctx.moveTo(w / 2 - 7, h / 6);
+  ctx.quadraticCurveTo(w / 2 + 8, h / 2, w / 2 - 4, h / 2 - 6);
+  ctx.lineTo(w / 2 - 8, h / 2 - 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-(w / 2 - 7), h / 6);
+  ctx.quadraticCurveTo(-(w / 2 + 8), h / 2, -(w / 2 - 4), h / 2 - 6);
+  ctx.lineTo(-(w / 2 - 8), h / 2 - 8);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ---- Main loop ----
+let lastT = performance.now();
+function loop(t) {
+  const dt = Math.min((t - lastT) / 1000, 0.033);
+  lastT = t;
+  if (running) update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+makeStars();
+resetGame();
+running = false;
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
