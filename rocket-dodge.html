@@ -118,7 +118,7 @@
   <div class="overlay" id="startScreen">
     <h1>ROCKET SIMULATOR</h1>
     <p class="rules">
-      Steer with <em>&larr; &rarr;</em> or <em>A / D</em> (or drag on touch).<br>
+      Fly anywhere with <em>arrow keys</em> or <em>WASD</em> (or drag on touch).<br>
       Dodge the asteroids &mdash; you have <b>3 lives</b>.<br>
       Grab a <b>? lucky block</b> to win a power, then press <em>SPACE</em> to fire it up!
     </p>
@@ -182,7 +182,7 @@
 
   const game = {};
   function resetGame(){
-    game.rocket = {x:W/2, y:H-80, w:34, h:52, vx:0, inv:0};
+    game.rocket = {x:W/2, y:H-80, w:34, h:52, vx:0, vy:0, inv:0};
     game.lives = 3;
     game.score = 0;
     game.time = 0;
@@ -201,7 +201,7 @@
 
   // --- input ---
   const keys = {};
-  let touchX = null;
+  let touchX = null, touchY = null;
   window.addEventListener('keydown', e => {
     if(e.code === 'Space'){
       e.preventDefault();
@@ -216,15 +216,20 @@
     const r = canvas.getBoundingClientRect();
     return (e.clientX - r.left) / r.width * W;
   }
+  function canvasY(e){
+    const r = canvas.getBoundingClientRect();
+    return (e.clientY - r.top) / r.height * H;
+  }
   canvas.addEventListener('pointerdown', e => {
     if(state !== 'play') return;
     touchX = canvasX(e);
+    touchY = canvasY(e);
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', e => {
-    if(touchX !== null) touchX = canvasX(e);
+    if(touchX !== null){ touchX = canvasX(e); touchY = canvasY(e); }
   });
-  canvas.addEventListener('pointerup', () => { touchX = null; });
+  canvas.addEventListener('pointerup', () => { touchX = null; touchY = null; });
   // double-tap anywhere = activate ability on touch
   let lastTap = 0;
   canvas.addEventListener('pointerdown', () => {
@@ -325,22 +330,36 @@
 
     const r = game.rocket;
     // movement
-    const accel = 1400, maxV = 380;
-    let dir = 0;
+    const accel = 2400, maxV = 560;
+    let dir = 0, dirY = 0;
     if(keys['ArrowLeft'] || keys['KeyA']) dir -= 1;
     if(keys['ArrowRight'] || keys['KeyD']) dir += 1;
+    if(keys['ArrowUp'] || keys['KeyW']) dirY -= 1;
+    if(keys['ArrowDown'] || keys['KeyS']) dirY += 1;
     if(touchX !== null){
       const d = touchX - r.x;
       dir = Math.abs(d) > 6 ? Math.sign(d) : 0;
+    }
+    if(touchY !== null){
+      const d = touchY - r.y;
+      dirY = Math.abs(d) > 6 ? Math.sign(d) : 0;
     }
     if(dir !== 0){
       r.vx += dir * accel * dt;
     } else {
       r.vx *= Math.pow(0.0001, dt); // strong friction
     }
+    if(dirY !== 0){
+      r.vy += dirY * accel * dt;
+    } else {
+      r.vy *= Math.pow(0.0001, dt);
+    }
     r.vx = Math.max(-maxV, Math.min(maxV, r.vx));
+    r.vy = Math.max(-maxV, Math.min(maxV, r.vy));
     r.x += r.vx * dt;
+    r.y += r.vy * dt;
     r.x = Math.max(r.w/2, Math.min(W - r.w/2, r.x));
+    r.y = Math.max(120, Math.min(H - r.h/2 - 8, r.y));
     if(r.inv > 0) r.inv -= dt;
 
     // ability timers
